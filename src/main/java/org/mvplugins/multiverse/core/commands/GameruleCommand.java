@@ -24,6 +24,7 @@ import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 import org.jvnet.hk2.annotations.Service;
 
+import org.mvplugins.multiverse.core.MultiverseCore;
 import org.mvplugins.multiverse.core.command.LegacyAliasCommand;
 import org.mvplugins.multiverse.core.command.MVCommandIssuer;
 import org.mvplugins.multiverse.core.command.MVCommandManager;
@@ -37,6 +38,7 @@ import org.mvplugins.multiverse.core.display.parsers.MapContentProvider;
 import org.mvplugins.multiverse.core.locale.MVCorei18n;
 import org.mvplugins.multiverse.core.locale.message.Message;
 import org.mvplugins.multiverse.core.locale.message.MessageReplacement.Replace;
+import org.mvplugins.multiverse.core.utils.compatibility.FoliaCompatibility;
 import org.mvplugins.multiverse.core.world.LoadedMultiverseWorld;
 
 import static org.mvplugins.multiverse.core.locale.message.MessageReplacement.replace;
@@ -44,10 +46,12 @@ import static org.mvplugins.multiverse.core.locale.message.MessageReplacement.re
 @Service
 class GameruleCommand extends CoreCommand {
 
+    private final MultiverseCore plugin;
     private final PageFilterFlags flags;
 
     @Inject
-    GameruleCommand(@NotNull PageFilterFlags flags) {
+    GameruleCommand(@NotNull MultiverseCore plugin, @NotNull PageFilterFlags flags) {
+        this.plugin = plugin;
         this.flags = flags;
     }
 
@@ -70,6 +74,14 @@ class GameruleCommand extends CoreCommand {
             @Flags("resolve=issuerAware,maxArgForAware=2")
             @Syntax("[worlds|*]")
             @Description("{@@mv-core.gamerule.set.world.description}")
+            LoadedMultiverseWorld[] worlds) {
+        FoliaCompatibility.runGlobal(plugin, () -> applyGameruleSet(issuer, gamerule, gameRuleValue, worlds));
+    }
+
+    private void applyGameruleSet(
+            MVCommandIssuer issuer,
+            GameRule gamerule,
+            GameRuleValue gameRuleValue,
             LoadedMultiverseWorld[] worlds) {
         Object value = gameRuleValue.value();
         boolean success = true;
@@ -118,6 +130,11 @@ class GameruleCommand extends CoreCommand {
             @Syntax("[worlds|*]")
             @Description("{@@mv-core.gamerule.reset.world.description}")
             LoadedMultiverseWorld[] worlds) {
+        FoliaCompatibility.runGlobal(plugin, () -> applyGameruleReset(issuer, gamerule, worlds));
+    }
+
+    @SuppressWarnings("rawtypes,unchecked")
+    private void applyGameruleReset(MVCommandIssuer issuer, GameRule gamerule, LoadedMultiverseWorld[] worlds) {
         AtomicBoolean success = new AtomicBoolean(true);
         Arrays.stream(worlds)
                 .forEach(world -> world.getBukkitWorld()
@@ -209,8 +226,8 @@ class GameruleCommand extends CoreCommand {
     @Service
     private static final class LegacyAlias extends GameruleCommand implements LegacyAliasCommand {
         @Inject
-        LegacyAlias(@NotNull PageFilterFlags flags) {
-            super(flags);
+        LegacyAlias(@NotNull MultiverseCore plugin, @NotNull PageFilterFlags flags) {
+            super(plugin, flags);
         }
 
         @Override

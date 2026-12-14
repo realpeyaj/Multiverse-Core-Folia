@@ -31,6 +31,7 @@ import org.mvplugins.multiverse.core.exceptions.MultiverseException;
 import org.mvplugins.multiverse.core.locale.MVCorei18n;
 import org.mvplugins.multiverse.core.locale.message.Message;
 import org.mvplugins.multiverse.core.utils.MaterialConverter;
+import org.mvplugins.multiverse.core.utils.compatibility.FoliaCompatibility;
 import org.mvplugins.multiverse.core.utils.text.ChatTextFormatter;
 import org.mvplugins.multiverse.core.world.helpers.AliasNameConflictChecker;
 import org.mvplugins.multiverse.core.world.helpers.EnforcementHandler;
@@ -47,6 +48,7 @@ import static org.mvplugins.multiverse.core.locale.message.MessageReplacement.re
 final class WorldConfigNodes {
     private static final double CONFIG_VERSION = 1.0;
 
+    private MultiverseCore multiverseCore;
     private final NodeGroup nodes = new NodeGroup();
     private WorldManager worldManager;
     private WorldStore worldStore;
@@ -58,6 +60,7 @@ final class WorldConfigNodes {
     private MultiverseWorld world = null;
 
     WorldConfigNodes(@NotNull MultiverseCore multiverseCore, @NotNull WorldKeyOrName keyOrName) {
+        this.multiverseCore = multiverseCore;
         this.worldManager = multiverseCore.getServiceLocator().getService(WorldManager.class);
         this.worldStore = multiverseCore.getServiceLocator().getService(WorldStore.class);
         this.enforcementHandler = multiverseCore.getServiceLocator().getService(EnforcementHandler.class);
@@ -135,10 +138,14 @@ final class WorldConfigNodes {
             .defaultValue(true)
             .onLoadAndChange((oldValue, newValue) -> {
                 if (!(world instanceof LoadedMultiverseWorld loadedWorld)) return;
-                loadedWorld.getBukkitWorld().peek(world -> {
-                    if (!world.isClearWeather() && !newValue) {
-                        world.setThundering(false);
-                        world.setStorm(false);
+                loadedWorld.getBukkitWorld().peek(bukkitWorld -> {
+                    if (!newValue) {
+                        FoliaCompatibility.runGlobal(multiverseCore, () -> {
+                            if (!bukkitWorld.isClearWeather()) {
+                                bukkitWorld.setThundering(false);
+                                bukkitWorld.setStorm(false);
+                            }
+                        });
                     }
                 });
             }));
@@ -163,7 +170,8 @@ final class WorldConfigNodes {
             .defaultValue(Difficulty.NORMAL)
             .onLoadAndChange((oldValue, newValue) -> {
                 if (!(world instanceof LoadedMultiverseWorld loadedWorld)) return;
-                loadedWorld.getBukkitWorld().peek(bukkitWorld -> bukkitWorld.setDifficulty(newValue));
+                loadedWorld.getBukkitWorld().peek(bukkitWorld ->
+                        FoliaCompatibility.runGlobal(multiverseCore, () -> bukkitWorld.setDifficulty(newValue)));
             }));
 
     final ConfigNode<Boolean> entryFeeEnabled = node(ConfigNode.builder("entry-fee.enabled", Boolean.class)
@@ -235,13 +243,14 @@ final class WorldConfigNodes {
             .defaultValue(true)
             .onLoadAndChange((sender, oldValue, newValue) -> {
                 if (!(world instanceof LoadedMultiverseWorld loadedWorld)) return;
-                loadedWorld.getBukkitWorld().peek(bukkitWorld -> {
-                    bukkitWorld.setKeepSpawnInMemory(newValue);
-                    if (bukkitWorld.getKeepSpawnInMemory() != newValue) {
-                        sender.sendMessage(ChatColor.RED + "Keep spawn in memory feature has been removed by " +
-                                "Minecraft in 1.21.9+ and will no longer have any effect when set to true.");
-                    }
-                });
+                loadedWorld.getBukkitWorld().peek(bukkitWorld ->
+                        FoliaCompatibility.runGlobal(multiverseCore, () -> {
+                            bukkitWorld.setKeepSpawnInMemory(newValue);
+                            if (bukkitWorld.getKeepSpawnInMemory() != newValue) {
+                                sender.sendMessage(ChatColor.RED + "Keep spawn in memory feature has been removed by "
+                                        + "Minecraft in 1.21.9+ and will no longer have any effect when set to true.");
+                            }
+                        }));
             }));
 
     final MapConfigNode<String, String> meta = (MapConfigNode<String, String>) node(MapConfigNode
@@ -259,7 +268,8 @@ final class WorldConfigNodes {
             .defaultValue(true)
             .onLoadAndChange((oldValue, newValue) -> {
                 if (!(world instanceof LoadedMultiverseWorld loadedWorld)) return;
-                loadedWorld.getBukkitWorld().peek(bukkitWorld -> bukkitWorld.setPVP(newValue));
+                loadedWorld.getBukkitWorld().peek(bukkitWorld ->
+                        FoliaCompatibility.runGlobal(multiverseCore, () -> bukkitWorld.setPVP(newValue)));
             }));
 
     final ConfigNode<String> respawnWorld = node(ConfigNode.builder("respawn-world", String.class)
@@ -287,7 +297,7 @@ final class WorldConfigNodes {
                 if (newValue == null || newValue instanceof NullSpawnLocation) return;
                 loadedWorld.getBukkitWorld().peek(bukkitWorld -> {
                     newValue.setWorld(bukkitWorld);
-                    bukkitWorld.setSpawnLocation(newValue);
+                    FoliaCompatibility.runGlobal(multiverseCore, () -> bukkitWorld.setSpawnLocation(newValue));
                 });
             }));
 

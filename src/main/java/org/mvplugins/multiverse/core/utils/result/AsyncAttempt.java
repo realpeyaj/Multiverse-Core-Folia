@@ -4,8 +4,10 @@ import java.util.concurrent.CompletableFuture;
 import java.util.function.BiFunction;
 import java.util.function.Consumer;
 import java.util.function.Function;
+import java.util.function.Supplier;
 
 import io.vavr.control.Either;
+import org.jetbrains.annotations.ApiStatus;
 import org.mvplugins.multiverse.core.locale.message.MessageReplacement;
 
 /**
@@ -62,6 +64,20 @@ public final class AsyncAttempt<T, F extends FailureReason> {
      */
     public static <T, F extends FailureReason> AsyncAttempt<T, F> fromAttempt(Attempt<T, F> attempt) {
         return new AsyncAttempt<>(CompletableFuture.completedFuture(attempt));
+    }
+
+    /**
+     * Wraps a {@link CompletableFuture} that already resolves to an {@link Attempt}.
+     *
+     * @param future The future resolving to an attempt.
+     * @param <T> The type of the successful result.
+     * @param <F> The type representing failure reasons.
+     * @return An instance of {@link AsyncAttempt}.
+     */
+    @ApiStatus.Experimental
+    public static <T, F extends FailureReason> AsyncAttempt<T, F> fromAttemptFuture(
+            CompletableFuture<Attempt<T, F>> future) {
+        return new AsyncAttempt<>(future);
     }
 
     /**
@@ -160,6 +176,31 @@ public final class AsyncAttempt<T, F extends FailureReason> {
     }
 
     /**
+     * Transforms the successful result of this {@link AsyncAttempt} into another asynchronous attempt
+     * without using the value.
+     *
+     * @param supplier The supplier providing the next {@link AsyncAttempt}.
+     * @param <U> The type of the transformed result.
+     * @return A new {@link AsyncAttempt} containing the transformed result.
+     */
+    @ApiStatus.Experimental
+    public <U> AsyncAttempt<U, F> mapAsyncAttempt(Supplier<AsyncAttempt<U, F>> supplier) {
+        return mapAsyncAttempt(ignore -> supplier.get());
+    }
+
+    /**
+     * Transforms the failure reason of this {@link AsyncAttempt} into a different failure reason type.
+     *
+     * @param newFailureReason The new failure reason if this attempt failed.
+     * @param <NF> The new failure reason type.
+     * @return A new {@link AsyncAttempt} with the transformed failure reason.
+     */
+    @ApiStatus.Experimental
+    public <NF extends FailureReason> AsyncAttempt<T, NF> transform(NF newFailureReason) {
+        return new AsyncAttempt<>(future.thenApply(attempt -> attempt.transform(newFailureReason)));
+    }
+
+    /**
      * Executes a runnable if this {@link AsyncAttempt} is successful.
      *
      * @param runnable The action to execute on success.
@@ -167,6 +208,17 @@ public final class AsyncAttempt<T, F extends FailureReason> {
      */
     public AsyncAttempt<T, F> onSuccess(Runnable runnable) {
         return new AsyncAttempt<>(future.thenApply(attempt -> attempt.onSuccess(runnable)));
+    }
+
+    /**
+     * Executes a consumer with the successful result if this {@link AsyncAttempt} succeeds.
+     *
+     * @param consumer The consumer to process the successful value.
+     * @return A new {@link AsyncAttempt} instance.
+     */
+    @ApiStatus.Experimental
+    public AsyncAttempt<T, F> onSuccess(Consumer<T> consumer) {
+        return new AsyncAttempt<>(future.thenApply(attempt -> attempt.onSuccess(consumer)));
     }
 
     /**

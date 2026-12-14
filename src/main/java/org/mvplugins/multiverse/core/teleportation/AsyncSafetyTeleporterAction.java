@@ -2,10 +2,8 @@ package org.mvplugins.multiverse.core.teleportation;
 
 import co.aikar.commands.BukkitCommandIssuer;
 import com.dumptruckman.minecraft.util.Logging;
-import io.papermc.lib.PaperLib;
 import io.vavr.control.Either;
 import io.vavr.control.Try;
-import org.bukkit.Bukkit;
 import org.bukkit.Location;
 import org.bukkit.command.CommandSender;
 import org.bukkit.entity.Entity;
@@ -17,12 +15,14 @@ import org.jetbrains.annotations.Nullable;
 import org.mvplugins.multiverse.core.MultiverseCore;
 import org.mvplugins.multiverse.core.destination.DestinationInstance;
 import org.mvplugins.multiverse.core.event.MVTeleportDestinationEvent;
+import org.mvplugins.multiverse.core.utils.compatibility.FoliaCompatibility;
 import org.mvplugins.multiverse.core.utils.result.AsyncAttempt;
 import org.mvplugins.multiverse.core.utils.result.AsyncAttemptsAggregate;
 import org.mvplugins.multiverse.core.utils.result.Attempt;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.CompletableFuture;
 
 /**
  * Teleports one or more entity safely to a location.
@@ -126,6 +126,10 @@ public final class AsyncSafetyTeleporterAction {
     public AsyncAttemptsAggregate<Void, TeleportFailureReason> teleportSingle(@NotNull Entity teleportee) {
         var localTeleporter = this.teleporter == null ? teleportee : this.teleporter;
 
+        if (FoliaCompatibility.isFolia()) {
+            return teleportSingleFolia(teleportee, localTeleporter);
+        }
+
         return getLocation(teleportee).mapAttempt(this::doSafetyCheck)
                 .onSuccess(() -> {
                     if (teleportee instanceof Player player) {
@@ -136,6 +140,61 @@ public final class AsyncSafetyTeleporterAction {
                         location -> doAsyncTeleport(teleportee, location),
                         failure -> AsyncAttemptsAggregate.allOf(AsyncAttempt.failure(failure))
                 )
+                .thenRun(() -> {
+                    if (teleportee instanceof Player player) {
+                        this.teleportQueue.popFromQueue(player.getName());
+                    }
+                });
+    }
+
+    private AsyncAttemptsAggregate<Void, TeleportFailureReason> teleportSingleFolia(
+            @NotNull Entity teleportee,
+            @NotNull CommandSender localTeleporter) {
+        Attempt<Location, TeleportFailureReason> initialAttempt = getLocation(teleportee);
+        if (initialAttempt.isFailure()) {
+            return AsyncAttemptsAggregate.allOf(AsyncAttempt.fromAttempt(
+                    Attempt.failure(initialAttempt.getFailureReason(), initialAttempt.getFailureMessage())));
+        }
+
+        Location targetLocation = initialAttempt.get();
+        CompletableFuture<Attempt<Void, TeleportFailureReason>> resultFuture = new CompletableFuture<>();
+        FoliaCompatibility.runAtLocationNowOrSchedule(multiverseCore, targetLocation,
+                () -> checkSafetyAndDispatchFolia(teleportee, localTeleporter, targetLocation, resultFuture));
+
+        return AsyncAttemptsAggregate.allOf(AsyncAttempt.fromAttemptFuture(resultFuture));
+    }
+
+    private void checkSafetyAndDispatchFolia(
+            @NotNull Entity teleportee,
+            @NotNull CommandSender localTeleporter,
+            @NotNull Location targetLocation,
+            @NotNull CompletableFuture<Attempt<Void, TeleportFailureReason>> resultFuture) {
+        Attempt<Location, TeleportFailureReason> safeAttempt = doSafetyCheck(targetLocation);
+        if (safeAttempt.isFailure()) {
+            resultFuture.complete(Attempt.failure(safeAttempt.getFailureReason(), safeAttempt.getFailureMessage()));
+            return;
+        }
+        Location safeLocation = safeAttempt.get();
+        FoliaCompatibility.runAtEntity(
+                multiverseCore,
+                teleportee,
+                () -> executeFoliaEntityTeleport(teleportee, localTeleporter, safeLocation, resultFuture),
+                () -> resultFuture.complete(Attempt.failure(TeleportFailureReason.TELEPORT_FAILED)));
+    }
+
+    private void executeFoliaEntityTeleport(
+            @NotNull Entity teleportee,
+            @NotNull CommandSender localTeleporter,
+            @NotNull Location safeLocation,
+            @NotNull CompletableFuture<Attempt<Void, TeleportFailureReason>> resultFuture) {
+        if (teleportee instanceof Player player) {
+            this.teleportQueue.addToQueue(localTeleporter, player);
+        }
+        doAsyncTeleport(teleportee, safeLocation)
+                .onSuccess(() -> resultFuture.complete(Attempt.success(null)))
+                .onFailure(failures -> resultFuture.complete(failures.isEmpty()
+                        ? Attempt.failure(TeleportFailureReason.TELEPORT_FAILED)
+                        : failures.get(0)))
                 .thenRun(() -> {
                     if (teleportee instanceof Player player) {
                         this.teleportQueue.popFromQueue(player.getName());
@@ -244,7 +303,7 @@ public final class AsyncSafetyTeleporterAction {
         return AsyncAttemptsAggregate.allOfAggregate(toTeleport.stream()
                         .map(passenger -> doAsyncTeleport(passenger, location))
                         .toList())
-                .onSuccess(() -> Bukkit.getScheduler().runTask(multiverseCore, () -> {
+                .onSuccess(() -> FoliaCompatibility.runAtEntity(multiverseCore, teleportee, () -> {
                     passengers.forEach(teleportee::addPassenger);
                     Logging.finer("Mounted %d passengers to %s", passengers.size(), teleportee.getName());
                 }));
@@ -254,7 +313,7 @@ public final class AsyncSafetyTeleporterAction {
             @NotNull Entity teleportee,
             @NotNull Location location
     ) {
-        return AsyncAttempt.of(PaperLib.teleportAsync(teleportee, location), exception -> {
+        return AsyncAttempt.of(FoliaCompatibility.teleportAsync(teleportee, location), exception -> {
             Logging.warning("Failed to teleport %s to %s: %s",
                     teleportee.getName(), location, exception.getMessage());
             return Attempt.failure(TeleportFailureReason.TELEPORT_FAILED_EXCEPTION);
@@ -273,6 +332,7 @@ public final class AsyncSafetyTeleporterAction {
     private void applyPostTeleportVelocity(@NotNull Entity teleportee) {
         locationOrDestination.peek(destination ->
                 destination.getVelocity(teleportee).peek(velocity ->
-                        Bukkit.getScheduler().runTaskLater(multiverseCore, () -> teleportee.setVelocity(velocity), 1L)));
+                        FoliaCompatibility.runAtEntityLater(
+                                multiverseCore, teleportee, () -> teleportee.setVelocity(velocity), 1L)));
     }
 }

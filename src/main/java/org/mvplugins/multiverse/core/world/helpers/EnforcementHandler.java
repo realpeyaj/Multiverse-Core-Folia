@@ -8,20 +8,28 @@ import org.bukkit.entity.Player;
 import org.jetbrains.annotations.NotNull;
 import org.jvnet.hk2.annotations.Service;
 
+import org.mvplugins.multiverse.core.MultiverseCore;
 import org.mvplugins.multiverse.core.config.CoreConfig;
 import org.mvplugins.multiverse.core.permissions.CorePermissionsChecker;
+import org.mvplugins.multiverse.core.utils.compatibility.FoliaCompatibility;
 import org.mvplugins.multiverse.core.world.LoadedMultiverseWorld;
 import org.mvplugins.multiverse.core.world.WorldManager;
 
 @Service
 public final class EnforcementHandler {
 
+    private final MultiverseCore plugin;
     private final CoreConfig config;
     private final CorePermissionsChecker permissionsChecker;
     private final Provider<WorldManager> worldManagerProvider;
 
     @Inject
-    EnforcementHandler(CoreConfig config, CorePermissionsChecker permissionsChecker, Provider<WorldManager> worldManagerProvider) {
+    EnforcementHandler(
+            MultiverseCore plugin,
+            CoreConfig config,
+            CorePermissionsChecker permissionsChecker,
+            Provider<WorldManager> worldManagerProvider) {
+        this.plugin = plugin;
         this.config = config;
         this.permissionsChecker = permissionsChecker;
         this.worldManagerProvider = worldManagerProvider;
@@ -46,6 +54,13 @@ public final class EnforcementHandler {
      */
     public void handleGameModeEnforcement(@NotNull Player player) {
         if (!config.getEnforceGameMode()) {
+            return;
+        }
+        FoliaCompatibility.runAtEntityNowOrSchedule(plugin, player, () -> applyGameModeEnforcement(player));
+    }
+
+    private void applyGameModeEnforcement(@NotNull Player player) {
+        if (!player.isOnline()) {
             return;
         }
         worldManagerProvider.get().getLoadedWorld(player.getWorld()).peek(world -> {
@@ -82,29 +97,38 @@ public final class EnforcementHandler {
         if (!config.getEnforceFlight()) {
             return;
         }
-        worldManagerProvider.get().getLoadedWorld(player.getWorld()).peek(world -> {
-            if (player.getGameMode() == GameMode.SPECTATOR) {
-                // Spectators has to fly or not they will just fall to the void and die
-                player.setAllowFlight(true);
-                player.setFlying(true);
-                return;
-            }
+        FoliaCompatibility.runAtEntityNowOrSchedule(plugin, player, () -> applyFlightEnforcement(player));
+    }
 
-            if (world.isAllowFlight()) {
-                if (player.getGameMode() == GameMode.CREATIVE) {
-                    player.setAllowFlight(true);
-                }
-                return;
-            }
-
-            if (player.getAllowFlight() && player.getGameMode() != GameMode.CREATIVE) {
-                if (player.isFlying()) {
-                    player.setFlying(false);
-                }
-                player.setAllowFlight(false);
-            }
-        }).onEmpty(() ->
-                Logging.fine("Player %s is not in a Multiverse world, flight enforcement will not apply",
+    private void applyFlightEnforcement(@NotNull Player player) {
+        if (!player.isOnline()) {
+            return;
+        }
+        worldManagerProvider.get().getLoadedWorld(player.getWorld())
+                .peek(world -> enforcePlayerFlight(player, world))
+                .onEmpty(() -> Logging.fine(
+                        "Player %s is not in a Multiverse world, flight enforcement will not apply",
                         player.getName()));
+    }
+
+    private void enforcePlayerFlight(@NotNull Player player, @NotNull LoadedMultiverseWorld world) {
+        if (player.getGameMode() == GameMode.SPECTATOR) {
+            // Spectators has to fly or not they will just fall to the void and die
+            player.setAllowFlight(true);
+            player.setFlying(true);
+            return;
+        }
+        if (world.isAllowFlight()) {
+            if (player.getGameMode() == GameMode.CREATIVE) {
+                player.setAllowFlight(true);
+            }
+            return;
+        }
+        if (player.getAllowFlight() && player.getGameMode() != GameMode.CREATIVE) {
+            if (player.isFlying()) {
+                player.setFlying(false);
+            }
+            player.setAllowFlight(false);
+        }
     }
 }

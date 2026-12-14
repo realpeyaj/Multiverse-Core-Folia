@@ -16,6 +16,7 @@ import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 import org.jvnet.hk2.annotations.Service;
 
+import org.mvplugins.multiverse.core.utils.compatibility.FoliaCompatibility;
 import org.mvplugins.multiverse.core.world.LoadedMultiverseWorld;
 
 /**
@@ -129,6 +130,9 @@ public final class SpawnRadiusLocator {
     private boolean canCheckCandidate(World world, int spawnX, int spawnZ, int x, int z) {
         int chunkX = x >> 4;
         int chunkZ = z >> 4;
+        if (FoliaCompatibility.isFolia() && !FoliaCompatibility.isOwnedByCurrentRegion(world, chunkX, chunkZ)) {
+            return false;
+        }
         return (Math.abs(chunkX - (spawnX >> 4)) <= LOADABLE_CHUNK_RANGE
                 && Math.abs(chunkZ - (spawnZ >> 4)) <= LOADABLE_CHUNK_RANGE)
                 || world.isChunkLoaded(chunkX, chunkZ);

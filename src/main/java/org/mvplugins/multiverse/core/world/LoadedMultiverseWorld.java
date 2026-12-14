@@ -16,6 +16,7 @@ import org.jetbrains.annotations.NotNull;
 import org.mvplugins.multiverse.core.MultiverseCore;
 import org.mvplugins.multiverse.core.teleportation.BlockSafety;
 import org.mvplugins.multiverse.core.teleportation.LocationManipulation;
+import org.mvplugins.multiverse.core.utils.compatibility.FoliaCompatibility;
 import org.mvplugins.multiverse.core.world.entity.EntityPurger;
 import org.mvplugins.multiverse.core.world.location.NullSpawnLocation;
 import org.mvplugins.multiverse.core.world.location.SpawnLocation;
@@ -62,9 +63,22 @@ public final class LoadedMultiverseWorld extends MultiverseWorld {
 
     private void setupSpawnLocation(World world) {
         Location spawnLocation = worldConfig.getSpawnLocation();
-        if (spawnLocation == null || spawnLocation instanceof NullSpawnLocation) {
-            SpawnLocation newLocation = new SpawnLocation(readSpawnFromWorld(world));
-            worldConfig.setSpawnLocation(newLocation);
+        if (spawnLocation != null && !(spawnLocation instanceof NullSpawnLocation)) {
+            return;
+        }
+        Location rawSpawn = world.getSpawnLocation();
+        if (FoliaCompatibility.isFolia() && !FoliaCompatibility.isOwnedByCurrentRegion(rawSpawn)) {
+            worldConfig.setSpawnLocation(new SpawnLocation(rawSpawn));
+            FoliaCompatibility.runAtLocation(plugin, rawSpawn, () -> adjustSpawnIfNeeded(world, rawSpawn));
+            return;
+        }
+        worldConfig.setSpawnLocation(new SpawnLocation(readSpawnFromWorld(world)));
+    }
+
+    private void adjustSpawnIfNeeded(World world, Location rawSpawn) {
+        Location adjusted = readSpawnFromWorld(world);
+        if (!adjusted.equals(rawSpawn)) {
+            worldConfig.setSpawnLocation(new SpawnLocation(adjusted));
         }
     }
 
