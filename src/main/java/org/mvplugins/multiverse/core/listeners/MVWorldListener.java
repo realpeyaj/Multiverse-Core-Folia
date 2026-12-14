@@ -9,13 +9,16 @@ package org.mvplugins.multiverse.core.listeners;
 
 import com.dumptruckman.minecraft.util.Logging;
 import jakarta.inject.Inject;
-import org.bukkit.event.EventHandler;
+import org.bukkit.event.Cancellable;
 import org.bukkit.event.EventPriority;
+import org.bukkit.event.world.WorldEvent;
 import org.bukkit.event.world.WorldLoadEvent;
 import org.bukkit.event.world.WorldUnloadEvent;
 import org.jvnet.hk2.annotations.Service;
 
+import org.mvplugins.multiverse.core.dynamiclistener.EventRunnable;
 import org.mvplugins.multiverse.core.dynamiclistener.annotations.DefaultEventPriority;
+import org.mvplugins.multiverse.core.dynamiclistener.annotations.EventClass;
 import org.mvplugins.multiverse.core.dynamiclistener.annotations.EventMethod;
 import org.mvplugins.multiverse.core.world.WorldManager;
 import org.mvplugins.multiverse.core.world.options.LoadWorldOptions;
@@ -47,7 +50,30 @@ final class MVWorldListener implements CoreListener {
         if (event.isCancelled()) {
             return;
         }
-        worldManager.getLoadedWorld(event.getWorld().getName())
+        handleWorldUnload(event.getWorld().getName());
+    }
+
+    /**
+     * Handles CanvasMC's {@code WorldUnloadAsyncEvent} when another plugin unloads a world asynchronously.
+     *
+     * @return Event wrapper
+     */
+    @EventClass("io.canvasmc.canvas.event.world.WorldUnloadAsyncEvent")
+    @DefaultEventPriority(EventPriority.MONITOR)
+    EventRunnable<?> canvasWorldUnloadAsync() {
+        return new EventRunnable<WorldEvent>() {
+            @Override
+            public void onEvent(WorldEvent event) {
+                if (event instanceof Cancellable cancellable && cancellable.isCancelled()) {
+                    return;
+                }
+                handleWorldUnload(event.getWorld().getName());
+            }
+        };
+    }
+
+    private void handleWorldUnload(String worldName) {
+        worldManager.getLoadedWorld(worldName)
                 .peek(world -> worldManager.unloadWorld(UnloadWorldOptions
                                 .world(world)
                                 .unloadBukkitWorld(false))

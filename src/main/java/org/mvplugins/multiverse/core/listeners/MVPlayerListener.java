@@ -7,7 +7,9 @@
 
 package org.mvplugins.multiverse.core.listeners;
 
+import java.lang.reflect.Method;
 import java.util.Objects;
+import java.util.function.Consumer;
 
 import com.dumptruckman.minecraft.util.Logging;
 import io.vavr.control.Option;
@@ -19,8 +21,11 @@ import org.bukkit.Server;
 import org.bukkit.World;
 import org.bukkit.command.CommandSender;
 import org.bukkit.entity.Player;
+import org.bukkit.event.Cancellable;
 import org.bukkit.event.EventPriority;
+import org.bukkit.event.entity.EntityEvent;
 import org.bukkit.event.player.PlayerChangedWorldEvent;
+import org.bukkit.event.player.PlayerEvent;
 import org.bukkit.event.player.PlayerJoinEvent;
 import org.bukkit.event.player.PlayerPortalEvent;
 import org.bukkit.event.player.PlayerRespawnEvent;
@@ -33,7 +38,9 @@ import org.mvplugins.multiverse.core.command.MVCommandManager;
 import org.mvplugins.multiverse.core.config.CoreConfig;
 import org.mvplugins.multiverse.core.destination.DestinationInstance;
 import org.mvplugins.multiverse.core.destination.DestinationsProvider;
+import org.mvplugins.multiverse.core.dynamiclistener.EventRunnable;
 import org.mvplugins.multiverse.core.dynamiclistener.annotations.DefaultEventPriority;
+import org.mvplugins.multiverse.core.dynamiclistener.annotations.EventClass;
 import org.mvplugins.multiverse.core.dynamiclistener.annotations.EventMethod;
 import org.mvplugins.multiverse.core.dynamiclistener.annotations.EventPriorityKey;
 import org.mvplugins.multiverse.core.dynamiclistener.annotations.IgnoreIfCancelled;
@@ -45,6 +52,8 @@ import org.mvplugins.multiverse.core.teleportation.AsyncSafetyTeleporter;
 import org.mvplugins.multiverse.core.teleportation.BlockSafety;
 import org.mvplugins.multiverse.core.teleportation.SpawnRadiusLocator;
 import org.mvplugins.multiverse.core.teleportation.TeleportQueue;
+import org.mvplugins.multiverse.core.utils.ReflectHelper;
+import org.mvplugins.multiverse.core.utils.compatibility.FoliaCompatibility;
 import org.mvplugins.multiverse.core.utils.result.ResultChain;
 import org.mvplugins.multiverse.core.world.LoadedMultiverseWorld;
 import org.mvplugins.multiverse.core.world.MultiverseWorld;
@@ -59,6 +68,9 @@ import org.mvplugins.multiverse.core.world.helpers.EnforcementHandler;
  */
 @Service
 final class MVPlayerListener implements CoreListener {
+    private static final String METHOD_GET_FROM = "getFrom";
+    private static final String METHOD_GET_TO = "getTo";
+
     private final Plugin plugin;
     private final CoreConfig config;
     private final Provider<WorldManager> worldManagerProvider;
@@ -130,18 +142,79 @@ final class MVPlayerListener implements CoreListener {
     @EventPriorityKey("mvcore-player-respawn")
     @DefaultEventPriority(EventPriority.LOW)
     void playerRespawn(PlayerRespawnEvent event) {
-        Player player = event.getPlayer();
+        handlePlayerRespawn(
+                event.getPlayer(),
+                event.isBedSpawn(),
+                event.isAnchorSpawn(),
+                event.getRespawnLocation(),
+                event::setRespawnLocation);
+    }
+
+    /**
+     * Handles CanvasMC's {@code PlayerRespawnAsyncEvent} without mutating player state.
+     *
+     * @return Event wrapper
+     */
+    @EventClass("io.canvasmc.canvas.event.PlayerRespawnAsyncEvent")
+    @EventPriorityKey("mvcore-player-respawn")
+    @DefaultEventPriority(EventPriority.LOW)
+    EventRunnable<?> canvasPlayerRespawnAsync() {
+        Class<?> eventClass = ReflectHelper.tryGetClass(
+                "io.canvasmc.canvas.event.PlayerRespawnAsyncEvent").getOrNull();
+        Method isBedSpawn = getMethodOrNull(eventClass, "isBedSpawn");
+        Method isAnchorSpawn = getMethodOrNull(eventClass, "isAnchorSpawn");
+        Method getRespawnLoc = getMethodOrNull(eventClass, "getRespawnLocation");
+        Method setRespawnLoc = getMethodOrNull(eventClass, "setRespawnLocation", Location.class);
+
+        return new EventRunnable<PlayerEvent>() {
+            @Override
+            public void onEvent(PlayerEvent event) {
+                onCanvasPlayerRespawnAsync(event, isBedSpawn, isAnchorSpawn, getRespawnLoc, setRespawnLoc);
+            }
+        };
+    }
+
+    private void onCanvasPlayerRespawnAsync(
+            PlayerEvent event,
+            Method isBedSpawnMethod,
+            Method isAnchorSpawnMethod,
+            Method getRespawnLocationMethod,
+            Method setRespawnLocationMethod) {
+        if (isBedSpawnMethod == null || getRespawnLocationMethod == null || setRespawnLocationMethod == null) {
+            return;
+        }
+        Location respawnLocation = invokeTyped(event, getRespawnLocationMethod, Location.class);
+        if (respawnLocation == null) {
+            return;
+        }
+        boolean isBedSpawn = Boolean.TRUE.equals(invokeTyped(event, isBedSpawnMethod, Boolean.class));
+        boolean isAnchorSpawn = isAnchorSpawnMethod != null
+                && Boolean.TRUE.equals(invokeTyped(event, isAnchorSpawnMethod, Boolean.class));
+        handlePlayerRespawn(
+                event.getPlayer(),
+                isBedSpawn,
+                isAnchorSpawn,
+                respawnLocation,
+                newLoc -> ReflectHelper.tryInvokeMethod(event, setRespawnLocationMethod, newLoc));
+    }
+
+    private void handlePlayerRespawn(
+            Player player,
+            boolean isBedSpawn,
+            boolean isAnchorSpawn,
+            Location defaultRespawnLocation,
+            Consumer<Location> respawnLocationSetter) {
         LoadedMultiverseWorld mvWorld = getWorldManager().getLoadedWorld(player.getWorld()).getOrNull();
         if (mvWorld == null) {
             Logging.finer("Player '%s' died in a world that is not managed by Multiverse.", player.getName());
             return;
         }
 
-        if (mvWorld.getBedRespawn() && event.isBedSpawn()) {
+        if (mvWorld.getBedRespawn() && isBedSpawn) {
             Logging.fine("Spawning %s at their bed.", player.getName());
             return;
         }
-        if (mvWorld.getAnchorRespawn() && event.isAnchorSpawn()) {
+        if (mvWorld.getAnchorRespawn() && isAnchorSpawn) {
             Logging.fine("Spawning %s at their anchor.", player.getName());
             return;
         }
@@ -150,19 +223,19 @@ final class MVPlayerListener implements CoreListener {
                 .onEmpty(() -> Logging.fine("No respawn-world determined for world '%s'.", mvWorld.getName()))
                 .flatMap(respawnWorld -> {
                     Logging.finer("Using respawn-world '%s' for world '%s'.", respawnWorld.getName(), mvWorld.getName());
-                    return getMostAccurateRespawnLocation(respawnWorld, event.getRespawnLocation())
+                    return getMostAccurateRespawnLocation(respawnWorld, defaultRespawnLocation)
                             .onEmpty(() -> Logging.finer("No accurate respawn-location determined for world '%s'.",
                                     mvWorld.getName()));
                 })
                 .peek(newRespawnLocation -> {
-                    MVRespawnEvent respawnEvent = new MVRespawnEvent(newRespawnLocation, event.getPlayer());
+                    MVRespawnEvent respawnEvent = new MVRespawnEvent(newRespawnLocation, player);
                     this.server.getPluginManager().callEvent(respawnEvent);
                     if (respawnEvent.isCancelled()) {
                         Logging.fine("Player '%s' cancelled their respawn event.", player.getName());
                         return;
                     }
                     Logging.fine("Overriding respawn location for player '%s' to '%s'.", player.getName(), respawnEvent.getRespawnLocation());
-                    event.setRespawnLocation(respawnEvent.getRespawnLocation());
+                    respawnLocationSetter.accept(respawnEvent.getRespawnLocation());
                 });
     }
 
@@ -277,45 +350,79 @@ final class MVPlayerListener implements CoreListener {
     @EventPriorityKey("mvcore-player-teleport")
     @DefaultEventPriority(EventPriority.HIGHEST)
     void playerTeleport(PlayerTeleportEvent event) {
-        Player teleportee = event.getPlayer();
-
         if (event.isCancelled()) {
-            Logging.finer("Teleport event for player '" + teleportee.getName() + "' was already cancelled.");
+            Logging.finer("Teleport event for player '" + event.getPlayer().getName() + "' was already cancelled.");
             return;
         }
+        handlePlayerTeleport(
+                event.getPlayer(),
+                event.getFrom(),
+                event.getTo(),
+                event.getCause(),
+                () -> event.setCancelled(true));
+    }
 
+    /**
+     * Handles CanvasMC's {@code EntityTeleportAsyncEvent} for player teleports under region threading.
+     *
+     * @return Event wrapper
+     */
+    @EventClass("io.canvasmc.canvas.event.EntityTeleportAsyncEvent")
+    @EventPriorityKey("mvcore-player-teleport")
+    @DefaultEventPriority(EventPriority.HIGHEST)
+    EventRunnable<?> canvasEntityTeleportAsync() {
+        Class<?> eventClass = ReflectHelper.tryGetClass(
+                "io.canvasmc.canvas.event.EntityTeleportAsyncEvent").getOrNull();
+        Method getFromMethod = getMethodOrNull(eventClass, METHOD_GET_FROM);
+        Method getToMethod = getMethodOrNull(eventClass, METHOD_GET_TO);
+        Method getCauseMethod = getMethodOrNull(eventClass, "getCause");
+
+        return new EventRunnable<EntityEvent>() {
+            @Override
+            public void onEvent(EntityEvent event) {
+                onCanvasEntityTeleportAsync(event, getFromMethod, getToMethod, getCauseMethod);
+            }
+        };
+    }
+
+    private void onCanvasEntityTeleportAsync(
+            EntityEvent event,
+            Method getFromMethod,
+            Method getToMethod,
+            Method getCauseMethod) {
+        if (!(event.getEntity() instanceof Player player) || !(event instanceof Cancellable cancellable)) {
+            return;
+        }
+        if (cancellable.isCancelled() || getFromMethod == null || getToMethod == null) {
+            return;
+        }
+        Location from = invokeTyped(event, getFromMethod, Location.class);
+        Location to = invokeTyped(event, getToMethod, Location.class);
+        PlayerTeleportEvent.TeleportCause cause = getCauseMethod != null
+                ? Option.of(invokeTyped(event, getCauseMethod, PlayerTeleportEvent.TeleportCause.class))
+                        .getOrElse(PlayerTeleportEvent.TeleportCause.UNKNOWN)
+                : PlayerTeleportEvent.TeleportCause.UNKNOWN;
+        handlePlayerTeleport(player, from, to, cause, () -> cancellable.setCancelled(true));
+    }
+
+    private void handlePlayerTeleport(
+            Player teleportee,
+            Location fromLocation,
+            Location toLocation,
+            PlayerTeleportEvent.TeleportCause cause,
+            Runnable cancelAction) {
         Logging.finer("Got teleport event for player '"
-                + teleportee.getName() + "' with cause '" + event.getCause() + "'");
+                + teleportee.getName() + "' with cause '" + cause + "'");
 
-        Location fromLocation = event.getFrom();
-        if (fromLocation == null || fromLocation.getWorld() == null) { // should never be null, but just in case
-            Logging.finer("Teleport event for player '" + teleportee.getName() + "' has null from-location or world.");
+        if (!hasValidWorld(fromLocation) || !hasValidWorld(toLocation)) {
+            Logging.finer("Teleport event for player '%s' has null from/to location or world.",
+                    teleportee.getName());
             return;
         }
 
-        Location toLocation = event.getTo();
-        if (toLocation == null || toLocation.getWorld() == null) { // may be null on spigot
-            Logging.finer("Teleport event for player '" + teleportee.getName() + "' has null to-location or world.");
-            return;
-        }
-
-        Option<String> teleporterName = teleportQueue.popFromQueue(teleportee.getName());
-        CommandSender teleporter = teleporterName.map(name -> {
-            if (name.equalsIgnoreCase("CONSOLE")) {
-                Logging.finer("We know the teleporter is the console! Magical!");
-                return this.server.getConsoleSender();
-            }
-            return this.server.getPlayerExact(teleporterName.get());
-        }).getOrNull();
-
+        CommandSender teleporter = resolveTeleporter(teleportee);
         if (teleporter == null) {
-            if (!config.getTeleportIntercept()) {
-                Logging.finer("Teleport for %s was not initiated by multiverse and " +
-                        "teleport intercept is disabled. Ignoring...", teleportee.getName());
-                return;
-            }
-            Logging.finer("Unknown teleporter for teleport for %s. Using player as teleporter.", teleportee.getName());
-            teleporter = teleportee;
+            return;
         }
 
         Logging.finer("Teleporter %s is teleporting %s from %s to %s", teleporter.getName(), teleportee.getName(),
@@ -330,25 +437,57 @@ final class MVPlayerListener implements CoreListener {
             return;
         }
         if (fromLocation.getWorld().equals(toLocation.getWorld())) {
-            // The player is Teleporting to the same world.
             Logging.finer("Player '" + teleportee.getName() + "' is teleporting to the same world.");
             this.stateSuccess(teleportee.getName(), toWorld.getName());
             return;
         }
 
-        CommandSender finalTeleporter = teleporter;
-        ResultChain entryResult = worldEntryCheckerProvider.forSender(finalTeleporter).canEnterWorld(fromWorld, toWorld)
+        checkWorldEntryOnTeleport(teleporter, fromWorld, toWorld, cancelAction);
+    }
+
+    private CommandSender resolveTeleporter(Player teleportee) {
+        Option<String> teleporterName = teleportQueue.popFromQueue(teleportee.getName());
+        CommandSender teleporter = teleporterName.map(name -> {
+            if (name.equalsIgnoreCase("CONSOLE")) {
+                Logging.finer("We know the teleporter is the console! Magical!");
+                return this.server.getConsoleSender();
+            }
+            return this.server.getPlayerExact(name);
+        }).getOrNull();
+
+        if (teleporter != null) {
+            return teleporter;
+        }
+        if (!config.getTeleportIntercept()) {
+            Logging.finer("Teleport for %s was not initiated by multiverse and "
+                    + "teleport intercept is disabled. Ignoring...", teleportee.getName());
+            return null;
+        }
+        Logging.finer("Unknown teleporter for teleport for %s. Using player as teleporter.", teleportee.getName());
+        return teleportee;
+    }
+
+    private void checkWorldEntryOnTeleport(
+            CommandSender teleporter,
+            MultiverseWorld fromWorld,
+            LoadedMultiverseWorld toWorld,
+            Runnable cancelAction) {
+        ResultChain entryResult = worldEntryCheckerProvider.forSender(teleporter).canEnterWorld(fromWorld, toWorld)
                 .onSuccessReason(EntryFeeResult.Success.class, reason -> {
                     if (reason == EntryFeeResult.Success.ENOUGH_MONEY) {
-                        economist.payEntryFee((Player) finalTeleporter, toWorld);
+                        economist.payEntryFee((Player) teleporter, toWorld);
                     }
                 })
                 .onFailure(results -> {
-                    event.setCancelled(true);
-                    getCommandManager().getCommandIssuer(finalTeleporter).sendError(results.getLastResultMessage());
+                    cancelAction.run();
+                    getCommandManager().getCommandIssuer(teleporter).sendError(results.getLastResultMessage());
                 });
 
         Logging.fine("Teleport result: %s", entryResult);
+    }
+
+    private boolean hasValidWorld(Location location) {
+        return location != null && location.getWorld() != null;
     }
 
     private void stateSuccess(String playerName, String worldName) {
@@ -428,6 +567,70 @@ final class MVPlayerListener implements CoreListener {
     }
 
     /**
+     * Handles CanvasMC's {@code EntityPortalAsyncEvent} for player portal entry checks under region threading.
+     *
+     * @return Event wrapper
+     */
+    @EventClass("io.canvasmc.canvas.event.EntityPortalAsyncEvent")
+    @EventPriorityKey("mvcore-player-portal")
+    @DefaultEventPriority(EventPriority.HIGH)
+    @IgnoreIfCancelled
+    EventRunnable<?> canvasEntityPortalAsync() {
+        Class<?> eventClass = ReflectHelper.tryGetClass(
+                "io.canvasmc.canvas.event.EntityPortalAsyncEvent").getOrNull();
+        Method getFromMethod = getMethodOrNull(eventClass, METHOD_GET_FROM);
+        Method getToMethod = getMethodOrNull(eventClass, METHOD_GET_TO);
+
+        return new EventRunnable<EntityEvent>() {
+            @Override
+            public void onEvent(EntityEvent event) {
+                onCanvasEntityPortalAsync(event, getFromMethod, getToMethod);
+            }
+        };
+    }
+
+    private void onCanvasEntityPortalAsync(EntityEvent event, Method getFromMethod, Method getToMethod) {
+        if (!(event.getEntity() instanceof Player player) || !(event instanceof Cancellable cancellable)) {
+            return;
+        }
+        if (cancellable.isCancelled() || getFromMethod == null || getToMethod == null) {
+            return;
+        }
+        World fromWorldBukkit = invokeTyped(event, getFromMethod, World.class);
+        World toWorldBukkit = invokeTyped(event, getToMethod, World.class);
+        handlePortalWorldEntry(player, fromWorldBukkit, toWorldBukkit, cancellable);
+    }
+
+    private void handlePortalWorldEntry(
+            Player player, World fromWorldBukkit, World toWorldBukkit, Cancellable cancellable) {
+        if (fromWorldBukkit == null || toWorldBukkit == null || Objects.equals(fromWorldBukkit, toWorldBukkit)) {
+            return;
+        }
+        MultiverseWorld fromWorld = getWorldManager().getLoadedWorld(fromWorldBukkit).getOrNull();
+        LoadedMultiverseWorld toWorld = getWorldManager().getLoadedWorld(toWorldBukkit).getOrNull();
+        if (toWorld == null) {
+            return;
+        }
+        ResultChain entryResult = worldEntryCheckerProvider.forSender(player).canEnterWorld(fromWorld, toWorld)
+                .onFailure(results -> {
+                    cancellable.setCancelled(true);
+                    getCommandManager().getCommandIssuer(player).sendError(results.getLastResultMessage());
+                });
+        Logging.fine("Portal result: %s", entryResult);
+    }
+
+    private Method getMethodOrNull(Class<?> clazz, String methodName, Class<?>... params) {
+        return clazz != null ? ReflectHelper.tryGetMethod(clazz, methodName, params).getOrNull() : null;
+    }
+
+    private <T> T invokeTyped(Object target, Method method, Class<T> expectedType) {
+        return ReflectHelper.tryInvokeMethod(target, method)
+                .filter(expectedType::isInstance)
+                .map(expectedType::cast)
+                .getOrNull();
+    }
+
+    /**
      * Handles the gamemode for the specified {@link Player}. Delays the enforcement if configured to do so
      * to ensure multiverse has final say over other plugins changing gamemodes.
      *
@@ -436,11 +639,13 @@ final class MVPlayerListener implements CoreListener {
      */
     private void handleGameModeAndFlight(final Player player, World world) {
         if (config.getGamemodeAndFlightEnforceDelay() <= 0) {
-            doGameModeAndFlightEnforcement(player, world);
+            FoliaCompatibility.runAtEntityNowOrSchedule(
+                    this.plugin, player, () -> doGameModeAndFlightEnforcement(player, world));
             return;
         }
-        server.getScheduler().runTaskLater(
+        FoliaCompatibility.runAtEntityLater(
                 this.plugin,
+                player,
                 () -> doGameModeAndFlightEnforcement(player, world),
                 config.getGamemodeAndFlightEnforceDelay()
         );
