@@ -82,7 +82,7 @@ class UnloadCommand extends CoreCommand {
         UnloadWorldOptions unloadWorldOptions = UnloadWorldOptions.world(world)
                 .unloadBukkitWorld(!parsedFlags.hasFlag(flags.noUnloadBukkitWorld))
                 .saveBukkitWorld(!parsedFlags.hasFlag(flags.noSave));
-        worldManager.unloadWorld(unloadWorldOptions)
+        worldManager.unloadWorldAsync(unloadWorldOptions)
                 .onSuccess(loadedWorld -> {
                     Logging.fine("World unload success: " + loadedWorld);
                     issuer.sendInfo(MVCorei18n.UNLOAD_SUCCESS, Replace.WORLD.with(loadedWorld.getName()));

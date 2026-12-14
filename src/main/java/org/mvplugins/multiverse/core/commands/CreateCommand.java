@@ -82,7 +82,7 @@ class CreateCommand extends CoreCommand {
 
         issuer.sendInfo(MVCorei18n.CREATE_LOADING);
 
-        worldManager.createWorld(CreateWorldOptions.worldName(worldName)
+        worldManager.createWorldAsync(CreateWorldOptions.worldName(worldName)
                         .biome(parsedFlags.flagValue(flags.biome, ""))
                         .bonusChest(parsedFlags.hasFlag(flags.bonusChest))
                         .environment(environment)

@@ -2,6 +2,15 @@ package org.mvplugins.multiverse.core.utils.compatibility
 
 import org.mvplugins.multiverse.core.TestWithMockBukkit
 import org.mvplugins.multiverse.core.utils.compatibility.FoliaCompatibility.WorldUnloadOutcome
+import org.mvplugins.multiverse.core.world.MultiverseWorld
+import org.mvplugins.multiverse.core.world.WorldManager
+import org.mvplugins.multiverse.core.world.options.CloneWorldOptions
+import org.mvplugins.multiverse.core.world.options.CreateWorldOptions
+import org.mvplugins.multiverse.core.world.options.DeleteWorldOptions
+import org.mvplugins.multiverse.core.world.options.LoadWorldOptions
+import org.mvplugins.multiverse.core.world.options.RegenWorldOptions
+import org.mvplugins.multiverse.core.world.options.RemoveWorldOptions
+import org.mvplugins.multiverse.core.world.options.UnloadWorldOptions
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -52,5 +61,37 @@ class FoliaCompatibilityTest : TestWithMockBukkit() {
         handle.cancel()
         server.scheduler.performTicks(10L)
         assertFalse(delayedRan.get())
+    }
+
+    @Test
+    fun `Async world lifecycle operations work end-to-end`() {
+        val worldManager = serviceLocator.getActiveService(WorldManager::class.java)!!
+
+        val created = worldManager.createWorldAsync(CreateWorldOptions.worldName("async_world")).toAttempt()
+        assertTrue(created.isSuccess)
+
+        val unloaded = worldManager.unloadWorldAsync(UnloadWorldOptions.world(created.get())).toAttempt()
+        assertTrue(unloaded.isSuccess)
+        assertTrue(worldManager.isUnloadedWorld("async_world"))
+
+        val reloaded = worldManager.loadWorldAsync(LoadWorldOptions.world(unloaded.get())).toAttempt()
+        assertTrue(reloaded.isSuccess)
+        assertTrue(worldManager.isLoadedWorld("async_world"))
+
+        val cloned = worldManager.cloneWorldAsync(
+            CloneWorldOptions.fromTo(reloaded.get() as MultiverseWorld, "async_clone")
+        ).toAttempt()
+        assertTrue(cloned.isSuccess)
+
+        val removed = worldManager.removeWorldAsync(RemoveWorldOptions.world(cloned.get())).toAttempt()
+        assertTrue(removed.isSuccess)
+        assertFalse(worldManager.isWorld("async_clone"))
+
+        val regened = worldManager.regenWorldAsync(RegenWorldOptions.world(reloaded.get())).toAttempt()
+        assertTrue(regened.isSuccess)
+
+        val deleted = worldManager.deleteWorldAsync(DeleteWorldOptions.world(regened.get())).toAttempt()
+        assertTrue(deleted.isSuccess)
+        assertFalse(worldManager.isWorld("async_world"))
     }
 }
