@@ -42,16 +42,31 @@ public sealed class MultiverseWorld permits LoadedMultiverseWorld {
      */
     WorldConfig worldConfig;
 
+    /**
+     * The owning MultiverseCore plugin instance.
+     */
+    protected final MultiverseCore plugin;
     protected final CoreConfig config;
     private final WorldStore worldStore;
     private String colourlessAlias = "";
 
     MultiverseWorld(@NotNull WorldConfig worldConfig, @NotNull MultiverseCore multiverseCore) {
         this.worldConfig = worldConfig;
+        this.plugin = multiverseCore;
         this.config = multiverseCore.getServiceLocator().getService(CoreConfig.class);
         this.worldStore = multiverseCore.getServiceLocator().getService(WorldStore.class);
         this.worldConfig.setMVWorld(this);
         updateColourlessAlias();
+    }
+
+    /**
+     * Gets the owning MultiverseCore plugin instance.
+     *
+     * @return The MultiverseCore plugin.
+     */
+    @ApiStatus.Internal
+    public @NotNull MultiverseCore getPlugin() {
+        return plugin;
     }
 
     /**

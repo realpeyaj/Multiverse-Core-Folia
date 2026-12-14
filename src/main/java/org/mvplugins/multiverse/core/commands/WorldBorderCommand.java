@@ -7,11 +7,16 @@ import co.aikar.commands.annotation.Optional;
 import co.aikar.commands.annotation.Subcommand;
 import co.aikar.commands.annotation.Syntax;
 import io.vavr.control.Try;
+import jakarta.inject.Inject;
 import org.bukkit.WorldBorder;
+import org.jetbrains.annotations.NotNull;
 import org.jvnet.hk2.annotations.Service;
+
+import org.mvplugins.multiverse.core.MultiverseCore;
 import org.mvplugins.multiverse.core.command.MVCommandIssuer;
 import org.mvplugins.multiverse.core.locale.MVCorei18n;
 import org.mvplugins.multiverse.core.locale.message.MessageReplacement.Replace;
+import org.mvplugins.multiverse.core.utils.compatibility.FoliaCompatibility;
 import org.mvplugins.multiverse.core.utils.compatibility.WorldBorderCompatibility;
 import org.mvplugins.multiverse.core.utils.tick.TickDuration;
 import org.mvplugins.multiverse.core.world.LoadedMultiverseWorld;
@@ -25,6 +30,13 @@ import static org.mvplugins.multiverse.core.locale.message.MessageReplacement.re
 @Subcommand("worldborder")
 @CommandPermission("multiverse.core.worldborder")
 final class WorldBorderCommand extends CoreCommand {
+
+    private final MultiverseCore plugin;
+
+    @Inject
+    WorldBorderCommand(@NotNull MultiverseCore plugin) {
+        this.plugin = plugin;
+    }
 
     @Subcommand("add")
     void onWorldBorderAdd(
@@ -234,8 +246,11 @@ final class WorldBorderCommand extends CoreCommand {
                 replace("{toTime}").with(Math.round(duration.toSeconds())));
     }
 
-    private void worldBorderAction(MVCommandIssuer issuer, LoadedMultiverseWorld world, Consumer<WorldBorder> worldBorderAction) {
-        Try.run(() -> world.getWorldBorder().peek(worldBorderAction))
-                .onFailure(error -> issuer.sendError(MVCorei18n.GENERIC_ERROR_DETAILS, Replace.ERROR.with(error)));
+    private void worldBorderAction(
+            MVCommandIssuer issuer,
+            LoadedMultiverseWorld world,
+            Consumer<WorldBorder> worldBorderAction) {
+        FoliaCompatibility.runGlobal(plugin, () -> Try.run(() -> world.getWorldBorder().peek(worldBorderAction))
+                .onFailure(error -> issuer.sendError(MVCorei18n.GENERIC_ERROR_DETAILS, Replace.ERROR.with(error))));
     }
 }

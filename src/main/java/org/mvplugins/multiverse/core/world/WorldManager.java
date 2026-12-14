@@ -1,14 +1,17 @@
 package org.mvplugins.multiverse.core.world;
 
 import java.io.File;
-import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Function;
+import java.util.function.Supplier;
 import java.util.stream.Collectors;
 
 import com.dumptruckman.minecraft.util.Logging;
@@ -48,8 +51,10 @@ import org.mvplugins.multiverse.core.locale.message.MessageReplacement.Replace;
 import org.mvplugins.multiverse.core.permissions.CorePermissions;
 import org.mvplugins.multiverse.core.utils.ServerProperties;
 import org.mvplugins.multiverse.core.utils.compatibility.BukkitCompatibility;
+import org.mvplugins.multiverse.core.utils.compatibility.FoliaCompatibility;
 import org.mvplugins.multiverse.core.utils.compatibility.WorldCompatibility;
 import org.mvplugins.multiverse.core.utils.compatibility.WorldCreatorCompatibility;
+import org.mvplugins.multiverse.core.utils.result.AsyncAttempt;
 import org.mvplugins.multiverse.core.utils.result.Attempt;
 import org.mvplugins.multiverse.core.utils.result.FailureReason;
 import org.mvplugins.multiverse.core.utils.FileUtils;
@@ -96,8 +101,8 @@ public final class WorldManager {
 
     private final MultiverseCore multiverseCore;
     private final WorldStore worldStore;
-    private final List<String> unloadTracker;
-    private final List<String> loadTracker;
+    private final Set<String> unloadTracker;
+    private final Set<String> loadTracker;
     private final WorldsConfigManager worldsConfigManager;
     private final WorldNameChecker worldNameChecker;
     private final BiomeProviderFactory biomeProviderFactory;
@@ -136,8 +141,8 @@ public final class WorldManager {
         this.config = config;
         this.potentialWorldFinder = potentialWorldFinder;
 
-        this.unloadTracker = new ArrayList<>();
-        this.loadTracker = new ArrayList<>();
+        this.unloadTracker = ConcurrentHashMap.newKeySet();
+        this.loadTracker = ConcurrentHashMap.newKeySet();
     }
 
     /**
@@ -243,6 +248,318 @@ public final class WorldManager {
                                         ChatTextFormatter.removeColor(failure.getFailureMessage().formatted())))
                         .onSuccess(newMVWorld ->
                                 Logging.fine("Autoloaded world %s", newMVWorld.getName())));
+    }
+
+    /**
+     * Creates a new world asynchronously on the global tick thread (Folia/Canvas-safe).
+     * On non-Folia servers, executes synchronously and returns an already-completed {@link AsyncAttempt}.
+     *
+     * @param options The options for customizing the creation of a new world.
+     * @return An async attempt resolving to the created world.
+     */
+    public AsyncAttempt<LoadedMultiverseWorld, CreateFailureReason> createWorldAsync(CreateWorldOptions options) {
+        return runGlobalAttempt(() -> createWorld(options));
+    }
+
+    /**
+     * Imports an existing world folder asynchronously on the global tick thread (Folia/Canvas-safe).
+     * On non-Folia servers, executes synchronously and returns an already-completed {@link AsyncAttempt}.
+     *
+     * @param options The options for customizing the import of an existing world folder.
+     * @return An async attempt resolving to the imported world.
+     */
+    public AsyncAttempt<LoadedMultiverseWorld, ImportFailureReason> importWorldAsync(ImportWorldOptions options) {
+        return runGlobalAttempt(() -> importWorld(options));
+    }
+
+    /**
+     * Loads an existing world in config asynchronously on the global tick thread (Folia/Canvas-safe).
+     * On non-Folia servers, executes synchronously and returns an already-completed {@link AsyncAttempt}.
+     *
+     * @param options The options for customizing the loading of a world.
+     * @return An async attempt resolving to the loaded world.
+     */
+    public AsyncAttempt<LoadedMultiverseWorld, LoadFailureReason> loadWorldAsync(@NotNull LoadWorldOptions options) {
+        return runGlobalAttempt(() -> loadWorld(options));
+    }
+
+    /**
+     * Unloads an existing multiverse world asynchronously (Folia/Canvas-safe).
+     * On Canvas and compatible Folia forks, uses {@code Server#unloadWorldAsync} on the global tick thread.
+     * On non-Folia servers, executes synchronously and returns an already-completed {@link AsyncAttempt}.
+     *
+     * @param options The options for customizing the unloading of a world.
+     * @return An async attempt resolving to the unloaded world.
+     */
+    public AsyncAttempt<MultiverseWorld, UnloadFailureReason> unloadWorldAsync(@NotNull UnloadWorldOptions options) {
+        if (!FoliaCompatibility.isFolia()) {
+            return AsyncAttempt.fromAttempt(unloadWorld(options));
+        }
+
+        CompletableFuture<Attempt<MultiverseWorld, UnloadFailureReason>> future = new CompletableFuture<>();
+        FoliaCompatibility.runGlobal(multiverseCore, () -> executeUnloadWorldAsync(options, future));
+        return AsyncAttempt.fromAttemptFuture(future);
+    }
+
+    private void executeUnloadWorldAsync(
+            @NotNull UnloadWorldOptions options,
+            @NotNull CompletableFuture<Attempt<MultiverseWorld, UnloadFailureReason>> future) {
+        LoadedMultiverseWorld world = options.world();
+        if (unloadTracker.contains(world.getName())) {
+            future.complete(worldActionResult(UnloadFailureReason.WORLD_ALREADY_UNLOADING, world.getName()));
+            return;
+        }
+        if (!isLoadedWorld(world)) {
+            future.complete(worldActionResult(UnloadFailureReason.WORLD_NON_EXISTENT, world.getName()));
+            return;
+        }
+        World bukkitWorld = world.getBukkitWorld().getOrNull();
+        if (!options.unloadBukkitWorld() || bukkitWorld == null) {
+            future.complete(removeLoadedMultiverseWorld(world));
+            return;
+        }
+        if (FoliaCompatibility.hasCanvasAsyncWorldUnload()) {
+            dispatchCanvasWorldUnload(world, bukkitWorld, options, future);
+            return;
+        }
+        future.complete(unloadWorld(options));
+    }
+
+    private void dispatchCanvasWorldUnload(
+            @NotNull LoadedMultiverseWorld world,
+            @NotNull World bukkitWorld,
+            @NotNull UnloadWorldOptions options,
+            @NotNull CompletableFuture<Attempt<MultiverseWorld, UnloadFailureReason>> future) {
+        unloadTracker.add(world.getName());
+        boolean dispatched = FoliaCompatibility.unloadWorldAsyncCanvas(
+                multiverseCore,
+                bukkitWorld,
+                options.saveBukkitWorld(),
+                outcome -> completeCanvasWorldUnload(world, bukkitWorld, outcome, future));
+        if (!dispatched) {
+            unloadTracker.remove(world.getName());
+            future.complete(unloadWorld(options));
+        }
+    }
+
+    private void completeCanvasWorldUnload(
+            @NotNull LoadedMultiverseWorld world,
+            @NotNull World bukkitWorld,
+            @NotNull FoliaCompatibility.WorldUnloadOutcome outcome,
+            @NotNull CompletableFuture<Attempt<MultiverseWorld, UnloadFailureReason>> future) {
+        Try.of(() -> {
+            if (outcome.isSuccess()) {
+                Logging.fine("Canvas async unloaded world: " + world.getName());
+                return removeLoadedMultiverseWorld(world);
+            }
+            return mapCanvasUnloadFailure(world, bukkitWorld, outcome);
+        }).andFinally(() -> unloadTracker.remove(world.getName()))
+                .onSuccess(future::complete)
+                .onFailure(ex -> future.complete(
+                        worldActionResult(UnloadFailureReason.BUKKIT_UNLOAD_FAILED, world.getName(), ex)));
+    }
+
+    private Attempt<MultiverseWorld, UnloadFailureReason> mapCanvasUnloadFailure(
+            @NotNull LoadedMultiverseWorld world,
+            @NotNull World bukkitWorld,
+            @NotNull FoliaCompatibility.WorldUnloadOutcome outcome) {
+        return switch (outcome) {
+            case ALREADY_UNLOADING -> worldActionResult(UnloadFailureReason.WORLD_ALREADY_UNLOADING, world.getName());
+            case IS_OVERWORLD -> worldActionResult(
+                    UnloadFailureReason.BUKKIT_UNLOAD_FAILED,
+                    world.getName(),
+                    new MultiverseWorldException(Message.of(
+                            MVCorei18n.EXCEPTION_MULTIVERSEWORLD_UNLOADDEFAULTWORLD,
+                            Replace.WORLD.with(world.getName()))));
+            case PLAYERS_PRESENT, PLAYERS_JOINING -> worldActionResult(
+                    UnloadFailureReason.BUKKIT_UNLOAD_FAILED,
+                    world.getName(),
+                    new MultiverseWorldException(Message.of(
+                            MVCorei18n.EXCEPTION_MULTIVERSEWORLD_UNLOADPLAYERSINWORLD,
+                            Replace.COUNT.with(Math.max(1, bukkitWorld.getPlayers().size())))));
+            default -> worldActionResult(
+                    UnloadFailureReason.BUKKIT_UNLOAD_FAILED,
+                    world.getName(),
+                    new MultiverseWorldException(Message.of(MVCorei18n.EXCEPTION_MULTIVERSEWORLD_UNLOADERROR)));
+        };
+    }
+
+    /**
+     * Removes an existing multiverse world asynchronously (Folia/Canvas-safe).
+     *
+     * @param options The options for customizing the removal of a world.
+     * @return An async attempt resolving to the removed world name.
+     */
+    public AsyncAttempt<String, RemoveFailureReason> removeWorldAsync(@NotNull RemoveWorldOptions options) {
+        if (!FoliaCompatibility.isFolia()) {
+            return AsyncAttempt.fromAttempt(removeWorld(options));
+        }
+
+        CompletableFuture<Attempt<String, RemoveFailureReason>> future = new CompletableFuture<>();
+        FoliaCompatibility.runGlobal(multiverseCore, () -> executeRemoveWorldAsync(options, future));
+        return AsyncAttempt.fromAttemptFuture(future);
+    }
+
+    private void executeRemoveWorldAsync(
+            @NotNull RemoveWorldOptions options,
+            @NotNull CompletableFuture<Attempt<String, RemoveFailureReason>> future) {
+        MultiverseWorld world = options.world();
+        Option<LoadedMultiverseWorld> loadedWorld = getLoadedWorld(world);
+        if (loadedWorld.isEmpty()) {
+            future.complete(removeWorldFromConfig(world));
+            return;
+        }
+        UnloadWorldOptions unloadOptions = UnloadWorldOptions.world(loadedWorld.get())
+                .saveBukkitWorld(options.saveBukkitWorld())
+                .unloadBukkitWorld(options.unloadBukkitWorld());
+        unloadWorldAsync(unloadOptions)
+                .transform(RemoveFailureReason.UNLOAD_FAILED)
+                .mapAttempt(this::removeWorldFromConfig)
+                .onSuccess(removed -> future.complete(Attempt.success(removed)))
+                .onFailure(failure -> future.complete(
+                        Attempt.failure(failure.getFailureReason(), failure.getFailureMessage())));
+    }
+
+    /**
+     * Deletes an existing multiverse world asynchronously (Folia/Canvas-safe).
+     * Ensures world unloading completes before deleting world files from disk.
+     *
+     * @param options The options for customizing the deletion of a world.
+     * @return An async attempt resolving to the deleted world name.
+     */
+    public AsyncAttempt<String, DeleteFailureReason> deleteWorldAsync(@NotNull DeleteWorldOptions options) {
+        if (!FoliaCompatibility.isFolia()) {
+            return AsyncAttempt.fromAttempt(deleteWorld(options));
+        }
+
+        CompletableFuture<Attempt<String, DeleteFailureReason>> future = new CompletableFuture<>();
+        FoliaCompatibility.runGlobal(multiverseCore, () -> executeDeleteWorldAsync(options, future));
+        return AsyncAttempt.fromAttemptFuture(future);
+    }
+
+    private void executeDeleteWorldAsync(
+            @NotNull DeleteWorldOptions options,
+            @NotNull CompletableFuture<Attempt<String, DeleteFailureReason>> future) {
+        Option<LoadedMultiverseWorld> loadedWorld = getLoadedWorld(options.world());
+        if (loadedWorld.isDefined()) {
+            doDeleteWorldAsync(loadedWorld.get(), options, future);
+            return;
+        }
+        loadWorldAsync(LoadWorldOptions.world(options.world()))
+                .onSuccess(world -> doDeleteWorldAsync(world, options, future))
+                .onFailure(ignore -> future.complete(
+                        worldActionResult(DeleteFailureReason.LOAD_FAILED, options.world().getName())));
+    }
+
+    private void doDeleteWorldAsync(
+            @NotNull LoadedMultiverseWorld world,
+            @NotNull DeleteWorldOptions options,
+            @NotNull CompletableFuture<Attempt<String, DeleteFailureReason>> future) {
+        Attempt<File, DeleteFailureReason> folderAttempt = validateWorldToDelete(world);
+        if (folderAttempt.isFailure()) {
+            future.complete(Attempt.failure(folderAttempt.getFailureReason(), folderAttempt.getFailureMessage()));
+            return;
+        }
+        File worldFolder = folderAttempt.get();
+
+        MVWorldDeleteEvent event = new MVWorldDeleteEvent(world);
+        pluginManager.callEvent(event);
+        if (event.isCancelled()) {
+            future.complete(Attempt.failure(DeleteFailureReason.EVENT_CANCELLED));
+            return;
+        }
+
+        removeWorldAsync(RemoveWorldOptions.world(world)
+                .unloadBukkitWorld(true)
+                .saveBukkitWorld(false))
+                .transform(DeleteFailureReason.REMOVE_FAILED)
+                .mapAttempt(ignore -> fileUtils.deleteFolder(worldFolder, options.keepFiles()).fold(
+                        exception -> worldActionResult(DeleteFailureReason.FAILED_TO_DELETE_FOLDER,
+                                world.getName(), exception),
+                        success -> worldActionResult(world.getName())))
+                .onSuccess(name -> future.complete(Attempt.success(name)))
+                .onFailure(failure -> future.complete(
+                        Attempt.failure(failure.getFailureReason(), failure.getFailureMessage())));
+    }
+
+    /**
+     * Clones an existing multiverse world asynchronously on the global tick thread (Folia/Canvas-safe).
+     *
+     * @param options The options for customizing the cloning of a world.
+     * @return An async attempt resolving to the cloned world.
+     */
+    public AsyncAttempt<LoadedMultiverseWorld, CloneFailureReason> cloneWorldAsync(@NotNull CloneWorldOptions options) {
+        return runGlobalAttempt(() -> cloneWorld(options));
+    }
+
+    /**
+     * Regenerates an existing multiverse world asynchronously (Folia/Canvas-safe).
+     *
+     * @param options The options for customizing the regeneration of a world.
+     * @return An async attempt resolving to the regenerated world.
+     */
+    public AsyncAttempt<LoadedMultiverseWorld, RegenFailureReason> regenWorldAsync(@NotNull RegenWorldOptions options) {
+        if (!FoliaCompatibility.isFolia()) {
+            return AsyncAttempt.fromAttempt(regenWorld(options));
+        }
+
+        CompletableFuture<Attempt<LoadedMultiverseWorld, RegenFailureReason>> future = new CompletableFuture<>();
+        FoliaCompatibility.runGlobal(multiverseCore, () -> executeRegenWorldAsync(options, future));
+        return AsyncAttempt.fromAttemptFuture(future);
+    }
+
+    private void executeRegenWorldAsync(
+            @NotNull RegenWorldOptions options,
+            @NotNull CompletableFuture<Attempt<LoadedMultiverseWorld, RegenFailureReason>> future) {
+        LoadedMultiverseWorld world = options.world();
+        DataTransfer<LoadedMultiverseWorld> dataTransfer = regenWorldTransferData(options, world);
+        boolean shouldKeepSpawnLocation = options.keepWorldConfig() && options.seed() == world.getSeed();
+        Location spawnLocation = world.getSpawnLocation();
+        CreateWorldOptions createWorldOptions = CreateWorldOptions
+                .worldKeyOrName(world.worldConfig.getWorldKeyOrName())
+                .biome(world.getBiome())
+                .bonusChest(world.getBukkitWorld().map(WorldCompatibility::hasBonusChest).getOrElse(false))
+                .environment(world.getEnvironment())
+                .generateStructures(world.canGenerateStructures().getOrElse(true))
+                .generator(world.getGenerator())
+                .generatorSettings(world.getGeneratorSettings())
+                .seed(options.seed())
+                .useSpawnAdjust(!shouldKeepSpawnLocation && world.getAdjustSpawn())
+                .worldType(world.getWorldType().getOrElse(WorldType.NORMAL))
+                .doFolderCheck(options.keepFiles().isEmpty());
+
+        deleteWorldAsync(DeleteWorldOptions.world(world).keepFiles(options.keepFiles()))
+                .transform(RegenFailureReason.DELETE_FAILED)
+                .mapAsyncAttempt(() -> createWorldAsync(createWorldOptions)
+                        .transform(RegenFailureReason.CREATE_FAILED))
+                .onSuccess(newWorld -> FoliaCompatibility.runGlobal(multiverseCore, () ->
+                        finishRegenWorldAsync(newWorld, dataTransfer, shouldKeepSpawnLocation, spawnLocation, future)))
+                .onFailure(failure -> future.complete(
+                        Attempt.failure(failure.getFailureReason(), failure.getFailureMessage())));
+    }
+
+    private void finishRegenWorldAsync(
+            @NotNull LoadedMultiverseWorld newWorld,
+            @NotNull DataTransfer<LoadedMultiverseWorld> dataTransfer,
+            boolean shouldKeepSpawnLocation,
+            @NotNull Location spawnLocation,
+            @NotNull CompletableFuture<Attempt<LoadedMultiverseWorld, RegenFailureReason>> future) {
+        dataTransfer.pasteAllTo(newWorld);
+        if (shouldKeepSpawnLocation) {
+            newWorld.setSpawnLocation(spawnLocation);
+        }
+        saveWorldsConfig();
+        pluginManager.callEvent(new MVWorldRegeneratedEvent(newWorld));
+        future.complete(Attempt.success(newWorld));
+    }
+
+    private <T, F extends FailureReason> AsyncAttempt<T, F> runGlobalAttempt(Supplier<Attempt<T, F>> supplier) {
+        if (!FoliaCompatibility.isFolia()) {
+            return AsyncAttempt.fromAttempt(supplier.get());
+        }
+        CompletableFuture<Attempt<T, F>> future = new CompletableFuture<>();
+        FoliaCompatibility.runGlobal(multiverseCore, () -> future.complete(supplier.get()));
+        return AsyncAttempt.fromAttemptFuture(future);
     }
 
     /**

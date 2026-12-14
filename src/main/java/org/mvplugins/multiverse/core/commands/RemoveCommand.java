@@ -79,7 +79,7 @@ class RemoveCommand extends CoreCommand {
     }
 
     private void doWorldRemoving(MVCommandIssuer issuer, MultiverseWorld world, ParsedCommandFlags parsedFlags) {
-        worldManager.removeWorld(RemoveWorldOptions.world(world)
+        worldManager.removeWorldAsync(RemoveWorldOptions.world(world)
                         .saveBukkitWorld(!parsedFlags.hasFlag(flags.noSave))
                         .unloadBukkitWorld(!parsedFlags.hasFlag(flags.noUnloadBukkitWorld)))
                 .onSuccess(removedWorldName -> {

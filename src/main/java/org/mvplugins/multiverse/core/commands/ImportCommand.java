@@ -66,7 +66,7 @@ class ImportCommand extends CoreCommand {
         ParsedCommandFlags parsedFlags = flags.parse(flagArray);
 
         issuer.sendInfo(MVCorei18n.IMPORT_IMPORTING, Replace.WORLD.with(worldName));
-        worldManager.importWorld(ImportWorldOptions.worldName(worldName)
+        worldManager.importWorldAsync(ImportWorldOptions.worldName(worldName)
                         .biome(parsedFlags.flagValue(flags.biome, ""))
                         .environment(environment)
                         .generator(parsedFlags.flagValue(flags.generator))

@@ -12,6 +12,7 @@ import org.bukkit.Location;
 import org.jetbrains.annotations.NotNull;
 import org.jvnet.hk2.annotations.Service;
 
+import org.mvplugins.multiverse.core.MultiverseCore;
 import org.mvplugins.multiverse.core.command.LegacyAliasCommand;
 import org.mvplugins.multiverse.core.command.MVCommandIssuer;
 import org.mvplugins.multiverse.core.command.context.PlayerLocation;
@@ -20,17 +21,24 @@ import org.mvplugins.multiverse.core.command.flags.UnsafeFlags;
 import org.mvplugins.multiverse.core.locale.MVCorei18n;
 import org.mvplugins.multiverse.core.locale.message.MessageReplacement.Replace;
 import org.mvplugins.multiverse.core.teleportation.BlockSafety;
+import org.mvplugins.multiverse.core.utils.compatibility.FoliaCompatibility;
 import org.mvplugins.multiverse.core.world.WorldManager;
 
 @Service
 class SetSpawnCommand extends CoreCommand {
 
+    private final MultiverseCore plugin;
     private final WorldManager worldManager;
     private final BlockSafety blockSafety;
     private final UnsafeFlags flags;
 
     @Inject
-    SetSpawnCommand(@NotNull WorldManager worldManager, @NotNull BlockSafety blockSafety, @NotNull UnsafeFlags flags) {
+    SetSpawnCommand(
+            @NotNull MultiverseCore plugin,
+            @NotNull WorldManager worldManager,
+            @NotNull BlockSafety blockSafety,
+            @NotNull UnsafeFlags flags) {
+        this.plugin = plugin;
         this.worldManager = worldManager;
         this.blockSafety = blockSafety;
         this.flags = flags;
@@ -56,11 +64,21 @@ class SetSpawnCommand extends CoreCommand {
         ParsedCommandFlags parsedFlags = flags.parse(flagArray);
         Location location = playerLocation.value();
 
-        if (!parsedFlags.hasFlag(flags.unsafe) && !blockSafety.canSpawnAtLocationSafely(location)) {
-            issuer.sendMessage(MVCorei18n.SETSPAWN_UNSAFE);
+        if (!parsedFlags.hasFlag(flags.unsafe)) {
+            FoliaCompatibility.runAtLocationNowOrSchedule(plugin, location, () -> {
+                if (!blockSafety.canSpawnAtLocationSafely(location)) {
+                    issuer.sendMessage(MVCorei18n.SETSPAWN_UNSAFE);
+                    return;
+                }
+                applySpawnLocation(issuer, location);
+            });
             return;
         }
 
+        applySpawnLocation(issuer, location);
+    }
+
+    private void applySpawnLocation(MVCommandIssuer issuer, Location location) {
         worldManager.getLoadedWorld(location.getWorld())
                 .peek(mvWorld -> mvWorld.setSpawnLocation(location)
                         .andThenTry(worldManager::saveWorldsConfig)
@@ -82,8 +100,12 @@ class SetSpawnCommand extends CoreCommand {
     @Service
     private static final class LegacyAlias extends SetSpawnCommand implements LegacyAliasCommand {
         @Inject
-        LegacyAlias(@NotNull WorldManager worldManager, @NotNull BlockSafety blockSafety, @NotNull UnsafeFlags flags) {
-            super(worldManager, blockSafety, flags);
+        LegacyAlias(
+                @NotNull MultiverseCore plugin,
+                @NotNull WorldManager worldManager,
+                @NotNull BlockSafety blockSafety,
+                @NotNull UnsafeFlags flags) {
+            super(plugin, worldManager, blockSafety, flags);
         }
 
         @Override
